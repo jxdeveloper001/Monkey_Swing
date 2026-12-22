@@ -8,14 +8,38 @@
    Music: a 16-bar tropical loop in C major at 112 BPM
    (C–G–Am–F family), A/B sections — marimba melody + ukulele-
    style chord chops in A, kalimba melody + steel-drum arpeggio
-   in B, warm bouncing bass, soft kick / woodblock / shaker,
-   and a very occasional quiet bird chirp. A lookahead scheduler
-   (25 ms timer, 0.12 s ahead) keeps timing sample-accurate and
-   the loop seamless.
+   in B, warm bouncing bass, soft kick / woodblock / shaker /
+   congas / guiro, a soft pad under everything, stereo placement
+   per instrument, and a very occasional quiet bird chirp. A
+   lookahead scheduler (25 ms timer, 0.12 s ahead) keeps timing
+   sample-accurate and the loop seamless (34.3 s per loop).
+
+   v3 additions: intensity layers (setIntensity 0..1 — title
+   ~0.3, gameplay ~0.75; congas/16th-shaker/harmony fade in by
+   layer, never abruptly), music ducking under big SFX,
+   independent music/SFX mute, more SFX (buy/deny/equip/popup/
+   worldIntro/magnet/dive/bounce/rockWarn/revive/...), auto-
+   suspend when the tab hides, and an analyser tap for QA.
 
    Everything is guarded: if Web Audio is unavailable or init()
    has not run yet, every call is a safe no-op. Mute / volume
    state is owned and persisted by the game via the setters.
+
+   API (window.MS.Audio):
+     init() / resume()        create/resume ctx (call on a gesture)
+     armGestureStart(el?)     one-shot pointer/key listener -> init+music
+     startMusic() stopMusic() isPlaying()
+     setIntensity(0..1) getIntensity()
+     setMuted(b) isMuted()                master
+     setMusicMuted(b) isMusicMuted()      music only
+     setSfxMuted(b) isSfxMuted()          SFX only
+     setVolume(v) setMusicVolume(v) setSfxVolume(v)   0..1 each
+     getVolumes() -> {volume, musicVolume, sfxVolume, muted,
+                      musicMuted, sfxMuted, intensity}
+     sfx(name, opts?)  opts: volume/gain, combo (banana), speed/
+                       intensity (whoosh/release/launch)
+     sfxNames() -> [..]       duck(amount?, seconds?)
+     analyser() -> AnalyserNode|null (QA level checks)
    ============================================================ */
 
 window.MS = window.MS || {};
@@ -29,15 +53,21 @@ window.MS.Audio = (function () {
   var master = null;         // master gain -> compressor -> destination
   var musicGain = null;      // user music volume
   var musicFade = null;      // start/stop fade (separate from user volume)
+  var musicDuck = null;      // ducking under big SFX
   var sfxGain = null;        // user SFX volume
   var musicEcho = null;      // dotted-eighth feedback delay send (music)
   var sfxEcho = null;        // shorter, quieter delay send (musical SFX)
   var noiseBuffer = null;    // shared 2 s white-noise buffer
 
   var muted = false;
+  var musicMuted = false;
+  var sfxMuted = false;
   var volume = 1;            // 0..1 master
   var musicVolume = 0.8;     // 0..1
   var sfxVolume = 1;         // 0..1
+  var intensity = 0.65;      // 0..1 arrangement layers (title low, play high)
+  var analyserNode = null;   // QA tap on master
+  var duckTimer = null;
 
   var musicPlaying = false;
   var schedulerTimer = null;
@@ -75,8 +105,20 @@ window.MS.Audio = (function () {
   function applyVolumes() {
     if (!ctx) return;
     rampGain(master.gain, muted ? 0 : volume * 0.9);
-    rampGain(musicGain.gain, musicVolume * 0.9);
-    rampGain(sfxGain.gain, sfxVolume);
+    rampGain(musicGain.gain, musicMuted ? 0 : musicVolume * 0.9);
+    rampGain(sfxGain.gain, sfxMuted ? 0 : sfxVolume);
+  }
+
+  // Briefly dip the music under a big SFX so both stay clear.
+  function duck(amount, seconds) {
+    if (!ctx || !musicDuck) return;
+    amount = amount == null ? 0.45 : clamp(amount, 0, 0.9);
+    var now = ctx.currentTime;
+    try {
+      musicDuck.gain.cancelScheduledValues(now);
+      musicDuck.gain.setTargetAtTime(1 - amount, now, 0.03);
+      musicDuck.gain.setTargetAtTime(1, now + (seconds || 0.7), 0.22);
+    } catch (e) { /* ignore */ }
   }
 
   /* ---------------- context setup ---------------- */
@@ -136,9 +178,19 @@ window.MS.Audio = (function () {
     master = ctx.createGain();
     master.connect(comp);
 
+    musicDuck = ctx.createGain();
+    musicDuck.connect(master);
+
     musicFade = ctx.createGain();
     musicFade.gain.value = 0;            // startMusic() fades it in
-    musicFade.connect(master);
+    musicFade.connect(musicDuck);
+
+    // QA tap: lets tests prove the loop is actually audible.
+    try {
+      analyserNode = ctx.createAnalyser();
+      analyserNode.fftSize = 2048;
+      master.connect(analyserNode);
+    } catch (e) { analyserNode = null; }
 
     musicGain = ctx.createGain();
     musicGain.connect(musicFade);
@@ -158,9 +210,38 @@ window.MS.Audio = (function () {
 
     applyVolumes();
 
+    // Hidden tab: suspend so the loop doesn't drain battery / drift;
+    // visible again: resume if music was playing.
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('visibilitychange', function () {
+        if (!ctx) return;
+        try {
+          if (document.hidden) { if (ctx.state === 'running') ctx.suspend(); }
+          else if (musicPlaying && ctx.state === 'suspended') ctx.resume();
+        } catch (e) { /* ignore */ }
+      });
+    }
+
     if (ctx.state === 'suspended' && ctx.resume) {
       try { ctx.resume(); } catch (e) { /* ignore */ }
     }
+  }
+
+  // Opt-in: first pointer/key gesture anywhere starts audio + music.
+  // The game already calls init()/startMusic() on input; this is for
+  // menus/previews that want it without wiring their own handlers.
+  var gestureArmed = false;
+  function armGestureStart(el) {
+    if (gestureArmed || typeof window === 'undefined') return;
+    gestureArmed = true;
+    var target = el || window;
+    var go = function () {
+      target.removeEventListener('pointerdown', go);
+      target.removeEventListener('keydown', go);
+      init(); startMusic();
+    };
+    target.addEventListener('pointerdown', go);
+    target.addEventListener('keydown', go);
   }
 
   /* ---------------- synth primitives ---------------- */
@@ -245,7 +326,16 @@ window.MS.Audio = (function () {
     chord:   { partials: [[1, 1, 'triangle'], [2, 0.20, 'sine']], ring: 0.32, mallet: 0 }
   };
 
-  function pluck(midi, t, vel, dest, echo, echoAmount, style) {
+  // Stereo placement where supported; plain connection otherwise.
+  function panned(dest, pan) {
+    if (!pan || !ctx.createStereoPanner) return dest;
+    var p = ctx.createStereoPanner();
+    p.pan.value = clamp(pan, -0.8, 0.8);
+    p.connect(dest);
+    return p;
+  }
+
+  function pluck(midi, t, vel, dest, echo, echoAmount, style, pan) {
     var spec = PLUCKS[style] || PLUCKS.marimba;
     var freq = mtof(midi);
     // High notes ring shorter than low ones, like real bars/tines.
@@ -253,7 +343,7 @@ window.MS.Audio = (function () {
 
     var out = ctx.createGain();
     out.gain.value = 1;
-    out.connect(dest);
+    out.connect(panned(dest, pan));
     sendEcho(out, echo, echoAmount);
 
     for (var i = 0; i < spec.partials.length; i++) {
@@ -324,6 +414,46 @@ window.MS.Audio = (function () {
     }
   }
 
+  // Conga pair: pitched hand-drum thump + skin slap. hi = open tone.
+  function conga(t, vel, hi, pan) {
+    var dest = panned(musicGain, pan);
+    tone({ type: 'sine', freq: hi ? 228 : 168, freqEnd: hi ? 172 : 128,
+           glide: 0.07, t: t, dur: 0.20, peak: vel, dest: dest, attack: 0.003 });
+    noise({ t: t, dur: 0.035, peak: vel * 0.5, filter: 'bandpass',
+            freq: hi ? 1900 : 1400, q: 1.1, dest: dest, attack: 0.002 });
+  }
+
+  // Guiro scrape: short rasping noise strokes.
+  function guiro(t, vel, pan) {
+    var dest = panned(musicGain, pan);
+    for (var i = 0; i < 3; i++) {
+      noise({ t: t + i * 0.045, dur: 0.04, peak: vel * (1 - i * 0.22),
+              filter: 'bandpass', freq: 2800 + i * 500, q: 2.2,
+              dest: dest, attack: 0.006 });
+    }
+  }
+
+  // Soft pad: detuned triangles through a lowpass, slow swell per bar.
+  function padChord(tones, t, vel, dur) {
+    var lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 1150; lp.Q.value = 0.4;
+    lp.connect(musicGain);
+    tones.forEach(function (midi, i) {
+      [-5, 5].forEach(function (cents) {
+        var osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.value = mtof(midi + 12);
+        osc.detune.value = cents;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(vel, t + dur * 0.32);
+        g.gain.setValueAtTime(vel, t + dur * 0.72);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur * 1.02);
+        osc.connect(g); g.connect(lp);
+        osc.start(t); osc.stop(t + dur * 1.05);
+      });
+    });
+  }
+
   /* ---------------- the tune (original) ----------------
      C major, 112 BPM, 16 bars. A (bars 0-7): marimba lead over
      C–G–Am–F, then C–G–F–G with the phrase lifted an octave at
@@ -373,23 +503,41 @@ window.MS.Audio = (function () {
     var chord = CHORDS[PROGRESSION[bar]];
     var isB = bar >= 8;
 
-    /* --- percussion: light, bouncy, never driving --- */
+    /* --- percussion: light, bouncy, never driving ---
+       Intensity layers: <0.35 title-calm (kick/woodblock/shaker
+       only), >=0.35 congas join, >=0.7 full (guiro, 16ths, harmony). */
+    var full = intensity >= 0.7, mid = intensity >= 0.35;
     if (s === 0 || s === 8) kick(t, 0.22);
     if (isB && s === 10 && bar % 2 === 1) kick(t, 0.12);       // syncopation
     if (s === 4 || s === 12) woodblock(t, 0.11, musicGain);    // backbeat
     if (s === 14 && (bar === 7 || bar === 15)) {
       woodblock(t, 0.09, musicGain, 980);                      // turnaround tap
     }
+    if (full && bar >= 4 && (s === 3 || s === 11)) {
+      woodblock(t, 0.045, panned(musicGain, -0.35), 1180);    // clave-ish tick
+    }
     if (s % 2 === 0) {
       shaker(t, s % 4 === 2 ? 0.055 : 0.032);                  // offbeat accent
-    } else if (bar >= 12) {
+    } else if (bar >= 12 && mid) {
       shaker(t, 0.016);                                        // 16ths only at the lift
     }
+    if (mid) {
+      // conga conversation: low answers high, rests keep it friendly
+      if (s === 3) conga(t, 0.10, false, -0.3);
+      if (s === 6) conga(t, 0.085, true, 0.3);
+      if (s === 11) conga(t, 0.10, false, -0.3);
+      if (s === 14 && bar % 2 === 1) conga(t, 0.09, true, 0.3);
+    }
+    if (full && isB && (s === 2 || s === 10)) guiro(t, 0.035, 0.45);
+
+    /* --- pad: one soft swell per bar, under everything --- */
+    if (s === 0) padChord(chord.tones, t, mid ? 0.016 : 0.020, STEPS_PER_BAR * SECONDS_PER_16TH);
 
     /* --- bass: root bounce with a fifth, turnaround at phrase ends --- */
     if (s === 0) bassNote(chord.root, t, 0.27, 0.55);
     if (s === 8) bassNote(chord.root, t, 0.23, 0.4);
     if (s === 10 && bar % 2 === 0) bassNote(chord.root + 7, t, 0.16, 0.3);
+    if (full && isB && s === 6) bassNote(chord.root + 12, t, 0.11, 0.22);  // octave pop
     if (s === 14) {
       var turnaround = (bar === 7 || bar === 15);
       bassNote(turnaround ? chord.root + 7 : chord.root, t, 0.15, 0.28);
@@ -401,12 +549,12 @@ window.MS.Audio = (function () {
       if (s === 14 && bar >= 4 && bar % 2 === 0) chordChop(chord.tones, t, 0.036);
       // A hint of steel drum in A's second half, offbeats only.
       if (bar >= 4 && (s === 6 || s === 14)) {
-        pluck(chord.arp[s === 6 ? 2 : 3], t, 0.055, musicGain, musicEcho, 0.35, 'steel');
+        pluck(chord.arp[s === 6 ? 2 : 3], t, 0.055, musicGain, musicEcho, 0.35, 'steel', 0.35);
       }
     } else if (s === 2 || s === 6 || s === 10 || s === 14) {
       var pattern = [0, 2, 1, 3];                              // rolling, not a ladder
       pluck(chord.arp[pattern[(s - 2) / 4]], t, 0.075,
-            musicGain, musicEcho, 0.35, 'steel');
+            musicGain, musicEcho, 0.35, 'steel', [-0.4, 0.4, -0.2, 0.45][(s - 2) / 4]);
     }
 
     /* --- melody --- */
@@ -415,7 +563,12 @@ window.MS.Audio = (function () {
       if (notes[i][0] === s) {
         var style = (bar >= 8 && bar < 12) ? 'kalimba' : 'marimba';
         pluck(notes[i][1], t, notes[i][2] || 0.24,
-              musicGain, musicEcho, 0.3, style);
+              musicGain, musicEcho, 0.3, style, (i % 2 ? 0.14 : -0.14));
+        // final-lift harmony a third below, steel voice, very quiet
+        if (full && bar >= 12) {
+          pluck(notes[i][1] - 4, t + 0.012, 0.075,
+                musicGain, musicEcho, 0.4, 'steel', 0.3);
+        }
       }
     }
 
@@ -470,8 +623,15 @@ window.MS.Audio = (function () {
     banana: 1 / 12, whoosh: 0.25, grab: 0.07, release: 0.08,
     jump: 0.08, land: 0.1, click: 0.03, fall: 0.6, hurt: 0.15,
     splash: 0.2, launch: 0.15, bigBanana: 0.1, powerup: 0.15,
-    mission: 0.3, best: 0.3, gameover: 0.5
+    mission: 0.3, best: 0.3, gameover: 0.5,
+    buy: 0.12, deny: 0.18, equip: 0.12, popup: 0.15, countTick: 0.05,
+    worldIntro: 0.8, magnet: 0.3, dive: 0.3, bounce: 0.15,
+    rockWarn: 0.5, revive: 0.4, sliderTick: 0.04, hover: 0.05, unlock: 0.3
   };
+
+  // Sounds big enough to dip the music for a moment.
+  var DUCKS = { gameover: 0.5, best: 0.55, mission: 0.45, powerup: 0.35,
+                worldIntro: 0.5, revive: 0.45, launch: 0.35 };
 
   // opts.speed may arrive as 0..1, units/sec, or px/sec — accept all.
   function speedAmount(opts) {
@@ -635,6 +795,109 @@ window.MS.Audio = (function () {
       phrase([[60, 0.52, 0.7], [64, 0.52, 0.7], [67, 0.52, 0.7], [72, 0.52, 0.8]],
              t, 0.15 * v, 'marimba');
       woodblock(t + 0.52, 0.08 * v, sfxGain, 980);
+    },
+
+    /* ---- v3 additions ---- */
+
+    // Shop purchase: banana coins tumbling into the bank + a thunk.
+    buy: function (t, v) {
+      phrase([[84, 0], [88, 0.05], [91, 0.10], [96, 0.16, 1.1]], t, 0.15 * v, 'steel');
+      woodblock(t + 0.02, 0.10 * v, sfxGain, 620);
+      leaves(t, 0.03 * v, 0.08);
+    },
+
+    // Can't afford / locked: two soft low knocks, never a harsh buzz.
+    deny: function (t, v) {
+      woodblock(t, 0.14 * v, sfxGain, 300);
+      woodblock(t + 0.13, 0.12 * v, sfxGain, 260);
+      tone({ type: 'triangle', freq: 196, freqEnd: 165, glide: 0.16, t: t,
+             dur: 0.22, peak: 0.07 * v, dest: sfxGain, attack: 0.006 });
+    },
+
+    // Outfit equip: fabric zip + happy click.
+    equip: function (t, v) {
+      noise({ t: t, dur: 0.16, peak: 0.07 * v, filter: 'bandpass', q: 2.4,
+              freq: 900, freqEnd: 3400, dest: sfxGain, attack: 0.03 });
+      phrase([[76, 0.10], [84, 0.16]], t, 0.13 * v, 'kalimba');
+    },
+
+    // Panel / popup opens: soft pop with a marimba hello.
+    popup: function (t, v) {
+      tone({ type: 'sine', freq: 320, freqEnd: 640, glide: 0.09, t: t,
+             dur: 0.14, peak: 0.12 * v, dest: sfxGain, attack: 0.004 });
+      pluck(79, t + 0.05, 0.10 * v, sfxGain, sfxEcho, 0.3, 'marimba');
+    },
+
+    // Bank count-up tick (call per step; throttled to 20/s).
+    countTick: function (t, v) {
+      pluck(88, t, 0.055 * v, sfxGain, sfxEcho, 0.2, 'steel');
+    },
+
+    sliderTick: function (t, v) {
+      woodblock(t, 0.05 * v, sfxGain, 1050);
+    },
+
+    hover: function (t, v) {
+      woodblock(t, 0.035 * v, sfxGain, 940);
+    },
+
+    // World intro card: rising rainbow arpeggio + shimmer.
+    worldIntro: function (t, v) {
+      phrase([[72, 0], [76, 0.11], [79, 0.22], [84, 0.33], [88, 0.44], [91, 0.58, 1.1]],
+             t, 0.16 * v, 'steel');
+      phrase([[60, 0.58, 0.7], [64, 0.58, 0.7], [67, 0.58, 0.7]], t, 0.13 * v, 'marimba');
+      noise({ t: t + 0.1, dur: 0.9, peak: 0.028 * v, filter: 'highpass', freq: 7500,
+              q: 0.7, dest: sfxGain, attack: 0.3 });
+    },
+
+    // Magnet pickup: wobbly magnetic hum sweep.
+    magnet: function (t, v) {
+      tone({ type: 'sine', freq: 220, freqEnd: 440, glide: 0.35, t: t,
+             dur: 0.45, peak: 0.10 * v, dest: sfxGain, attack: 0.02 });
+      tone({ type: 'sine', freq: 331, freqEnd: 662, glide: 0.35, t: t,
+             dur: 0.45, peak: 0.06 * v, dest: sfxGain, attack: 0.02 });
+      phrase([[84, 0.18], [88, 0.26], [91, 0.34]], t, 0.10 * v, 'steel');
+    },
+
+    // Dive: air rushing downward, pitch of the wind falling.
+    dive: function (t, v, opts) {
+      var a = Math.max(0.55, speedAmount(opts));
+      noise({ t: t, dur: 0.5, peak: 0.20 * v, filter: 'bandpass', q: 1.2,
+              freq: 1600 + a * 1400, freqEnd: 500, dest: sfxGain, attack: 0.06 });
+    },
+
+    // Spiky-plant bounce: springy boing upward.
+    bounce: function (t, v) {
+      tone({ type: 'triangle', freq: 180, freqEnd: 720, glide: 0.20, t: t,
+             dur: 0.32, peak: 0.16 * v, dest: sfxGain, attack: 0.004 });
+      tone({ type: 'sine', freq: 360, freqEnd: 1080, glide: 0.20, t: t,
+             dur: 0.26, peak: 0.06 * v, dest: sfxGain, attack: 0.004 });
+      leaves(t, 0.08 * v, 0.16);
+    },
+
+    // Falling-rock telegraph: low rumble + pebble ticks.
+    rockWarn: function (t, v) {
+      noise({ t: t, dur: 0.55, peak: 0.10 * v, filter: 'lowpass', q: 0.8,
+              freq: 320, freqEnd: 140, dest: sfxGain, attack: 0.08 });
+      [0.05, 0.22, 0.40].forEach(function (off, i) {
+        woodblock(t + off, (0.05 + i * 0.02) * v, sfxGain, 420 - i * 60);
+      });
+    },
+
+    // Continue / revive: back-from-the-brink jingle.
+    revive: function (t, v) {
+      phrase([[67, 0], [72, 0.09], [76, 0.18], [79, 0.27], [84, 0.40, 1.15]],
+             t, 0.17 * v, 'marimba');
+      whooshSound(t, 0.7, 0.14 * v, 0.4);
+      leaves(t + 0.05, 0.06 * v, 0.2);
+    },
+
+    // New outfit / upgrade unlocked.
+    unlock: function (t, v) {
+      phrase([[79, 0], [84, 0.08], [88, 0.16], [91, 0.26, 1.1], [96, 0.38, 1.1]],
+             t, 0.15 * v, 'steel');
+      noise({ t: t, dur: 0.5, peak: 0.03 * v, filter: 'highpass', freq: 8000,
+              q: 0.7, dest: sfxGain, attack: 0.1 });
     }
   };
 
@@ -656,6 +919,7 @@ window.MS.Audio = (function () {
     if (v <= 0) return;
 
     try {
+      if (DUCKS[name]) duck(DUCKS[name], 0.8);
       SFX[name](now + 0.001, v, opts);
     } catch (e) { /* a sound must never break the game */ }
   }
@@ -664,9 +928,18 @@ window.MS.Audio = (function () {
 
   return {
     init: init,
+    resume: init,
+    armGestureStart: armGestureStart,
 
     startMusic: startMusic,
     stopMusic: stopMusic,
+    isPlaying: function () { return musicPlaying; },
+
+    setIntensity: function (v) { intensity = clamp(v, 0, 1); },
+    getIntensity: function () { return intensity; },
+    duck: duck,
+    analyser: function () { return analyserNode; },
+    sfxNames: function () { return Object.keys(SFX); },
 
     setMuted: function (m) {
       muted = !!m;
@@ -686,6 +959,17 @@ window.MS.Audio = (function () {
     setSfxVolume: function (v) {
       sfxVolume = clamp(v, 0, 1);
       applyVolumes();
+    },
+
+    setMusicMuted: function (m) { musicMuted = !!m; applyVolumes(); },
+    setSfxMuted: function (m) { sfxMuted = !!m; applyVolumes(); },
+    isMusicMuted: function () { return musicMuted; },
+    isSfxMuted: function () { return sfxMuted; },
+
+    getVolumes: function () {
+      return { volume: volume, musicVolume: musicVolume, sfxVolume: sfxVolume,
+               muted: muted, musicMuted: musicMuted, sfxMuted: sfxMuted,
+               intensity: intensity };
     },
 
     sfx: sfx,

@@ -1,5 +1,5 @@
 'use strict';
-/* MONKEY SWING v2 — one-touch vine swinging, matched to reference structure.
+/* MONKEY SWING v3 — one-touch vine swinging, matched to reference structure.
    World: y down, ground y=0, up negative. 50px = 1m. Canvas UI throughout. */
 (function () {
   const A = window.MS.Art;
@@ -10,7 +10,7 @@
   const clamp = A.clamp, lerp = A.lerp, hash = A.hash;
   let W = 1280, H = 720, DPR = 1;
   function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    DPR = Math.min(window.devicePixelRatio || 1, 1.75);
     W = window.innerWidth; H = window.innerHeight;
     canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
   }
@@ -494,7 +494,7 @@
     if (run.camX < -420 && !run.tutorial) run.camX = Math.max(run.camX, -420);
     generateUntil(run.camX + viewW + 2600);
   }
-  function camScale() { return clamp(H / 760, 0.52, 1.35); }
+  function camScale() { const zoomOut = 1 - clamp((Math.abs(run.vx)-700)/2600,0,0.10) - altitude()*0.06; return clamp(H / 1000, 0.42, 1.05) * zoomOut; }
   function sx(wx) { return (wx - run.camX) * camScale(); }
   function sy(wy) { return (wy - run.camY) * camScale(); }
 
@@ -506,210 +506,157 @@
   }
   // altitude 0 = ground forest, 1 = golden clouds
   function altitude() { return clamp((-run.camY - 620) / 620, 0, 1); }
+  /* ---- v3 layered painterly environment (AI assets, 6 parallax layers) ---- */
   function drawWorldBackground(camX, camY, opts) {
     opts = opts || {};
     const theme = opts.theme || themeOf(run.world);
     const alt = opts.alt != null ? opts.alt : altitude();
     const dark = opts.dark || 0;
-    if (theme === 'waterfall' && alt < 0.75) {
-      skyGradient('#cdeef2', '#8fd0d8', '#4f9aa8');
-      drawWaterfall(camX, camY, 1 - alt);
-      // pyramid/statue silhouettes
-      ctx.save(); ctx.globalAlpha = 0.5 * (1 - alt);
-      ctx.fillStyle = '#3d6b66';
-      for (let i = -1; i < 4; i++) {
-        const idx = Math.floor(camX * 0.22 / 900) + i;
-        const px = idx * 900 - camX * 0.22 + hash(idx * 3) * 260;
-        const base = H * 0.52 - (camY + 640) * 0.10;
-        ctx.beginPath(); ctx.moveTo(px - 190, base); ctx.lineTo(px - 60, base - 190); ctx.lineTo(px + 60, base - 190); ctx.lineTo(px + 190, base); ctx.closePath(); ctx.fill();
-        ctx.fillRect(px - 46, base - 232, 92, 46);
-        for (let sIdx = 0; sIdx < 4; sIdx++) ctx.fillRect(px - 150 + sIdx * 26, base - 40 - sIdx * 38, 300 - sIdx * 52, 12);
-      }
-      ctx.restore();
-    } else {
-      // warm sky -> teal mist
-      const g = ctx.createLinearGradient(0, 0, 0, H);
-      g.addColorStop(0, alt > 0.4 ? '#bfe6f7' : '#fdf0c0');
-      g.addColorStop(0.38, alt > 0.4 ? '#fdf3cf' : '#eaf3c8');
-      g.addColorStop(0.72, '#bfe3c0'); g.addColorStop(1, '#7fc79b');
-      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-      // sun glow
-      const sunX = W * 0.62 - (camX * 0.02 % 300), sunY = H * (0.30 - alt * 0.16);
-      const sg = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, H * 0.62);
-      sg.addColorStop(0, 'rgba(255,252,220,.95)'); sg.addColorStop(0.25, 'rgba(255,240,180,.55)'); sg.addColorStop(1, 'rgba(255,240,180,0)');
-      ctx.fillStyle = sg; ctx.fillRect(0, 0, W, H);
-      // distant mountains
-      ctx.save(); ctx.globalAlpha = 0.35 + alt * 0.4; ctx.fillStyle = '#7fa8b8';
-      ctx.beginPath(); ctx.moveTo(0, H);
-      for (let x = 0; x <= W + 160; x += 160) {
-        const idx = Math.floor((x + camX * 0.10) / 160);
-        const peak = H * (0.78 - alt * 0.22) - hash(idx * 7.3) * H * 0.20;
-        ctx.lineTo(x, peak); ctx.lineTo(x + 80, peak + H * 0.10);
-      }
-      ctx.lineTo(W, H); ctx.closePath(); ctx.fill(); ctx.restore();
-    }
-    if (alt > 0.03 || theme !== 'waterfall') drawCloudLayer(camX, camY, alt, theme);
-    if (theme === 'forest') drawForestLayers(camX, camY, alt, dark);
-    else if (alt >= 0.75) drawForestLayers(camX, camY, alt, dark);
-    if (dark) { ctx.fillStyle = 'rgba(8,34,30,' + dark + ')'; ctx.fillRect(0, 0, W, H); }
-  }
-  function drawCloudLayer(camX, camY, alt, theme) {
-    // golden cloud banks; denser with altitude, always some warm puffs in sky
-    const baseAlpha = theme === 'waterfall' ? alt : 0.35 + alt * 0.65;
-    if (baseAlpha <= 0.02) return;
-    for (let layer = 0; layer < 2; layer++) {
-      const par = layer ? 0.42 : 0.20, sc = (layer ? 1.25 : 0.9) * U() * 1.6;
-      const spacing = 560 * sc;
-      const yBase = H * (layer ? 0.86 - alt * 0.30 : 0.30 - alt * 0.05) + (camY + 640) * (layer ? 0.30 : 0.10);
-      ctx.save(); ctx.globalAlpha = baseAlpha * (layer ? 0.95 : 0.75);
-      const start = Math.floor(camX * par / spacing) - 1;
-      for (let i = start; i < start + Math.ceil(W / spacing) + 3; i++) {
-        const x = i * spacing - camX * par + hash(i * 3.1 + layer) * 120;
-        const y = yBase + hash(i * 5.7 + layer * 9) * H * 0.16 - H * 0.08;
-        const spr = A.cloudSprite(Math.abs(i + layer) % 3);
-        ctx.drawImage(spr, x - 240 * sc, y - 130 * sc, 480 * sc, 260 * sc);
-      }
-      ctx.restore();
-    }
-    if (alt > 0.55) { // sparkles in clouds
-      ctx.save(); ctx.globalAlpha = (alt - 0.5) * 1.6;
-      for (let i = 0; i < 26; i++) {
-        const x = hash(i * 13.7 + Math.floor(camX / 900)) * W, y = hash(i * 7.9) * H * 0.8;
-        A.sparkle(ctx, x, y, 7 + hash(i) * 9, time + i, 'rgba(255,246,200,.9)');
-      }
-      ctx.restore();
-    }
-  }
-  function drawForestLayers(camX, camY, alt, dark) {
     const u = U();
-    // far teal mist trunks + round canopy silhouettes
-    const mistA = clamp(1 - alt * 1.15, 0, 1);
-    if (mistA > 0.02) {
-      ctx.save(); ctx.globalAlpha = mistA;
-      const par = 0.30, spacing = 230;
-      const groundY = (0 - camY) * camScale() * 0 + H * 1.02 + (camY + 640) * 0.34;
-      const start = Math.floor(camX * par / spacing) - 1;
-      for (let i = start; i < start + Math.ceil(W / spacing) + 3; i++) {
-        const x = i * spacing - camX * par + hash(i * 1.7) * 90;
-        const th = H * (0.62 + hash(i * 2.3) * 0.3);
-        ctx.fillStyle = i % 2 ? 'rgba(46,110,92,.42)' : 'rgba(58,128,102,.38)';
-        ctx.fillRect(x - 10 * u, groundY - th, 20 * u, th);
-        ctx.save(); ctx.globalAlpha = mistA * 0.62;
-        const fpw = (300 + hash(i) * 130) * u;
-        ctx.drawImage(A.puffSprite(Math.abs(i) % 4, true), x - fpw / 2, groundY - th - fpw * 0.34, fpw, fpw * 0.83);
-        ctx.restore();
+    // sky: warm gold -> pale teal (golden clouds when high)
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    if (theme === 'waterfall' && alt < 0.6) { g.addColorStop(0,'#dff4ef'); g.addColorStop(.5,'#a8dcd2'); g.addColorStop(1,'#6fb3a8'); }
+    else { g.addColorStop(0, alt>.4?'#c7f2fa':'#ffe6ae'); g.addColorStop(.35,'#fdf0ca'); g.addColorStop(.7,'#d8efc0'); g.addColorStop(1,'#8fd0a8'); }
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // sun glow
+    ctx.save(); ctx.globalCompositeOperation = 'screen';
+    A.drawImg(ctx,'sun-glow', W*0.58-H*0.55-(camX*0.02%240), H*(0.02-alt*0.10), H*1.1, H*1.1, false, .85);
+    ctx.restore();
+    // clouds (golden puffs)
+    const cloudA = theme==='waterfall' ? alt : 0.55 + alt*0.45;
+    if (cloudA > 0.03) {
+      for (let layer=0; layer<2; layer++) {
+        const par = layer?0.34:0.12, cw = (layer?760:980)*u*(1+alt*0.25), ch = cw*0.46;
+        const yBase = layer ? H*(0.78-alt*0.34)+(camY+700)*0.30 : H*(0.10-alt*0.04)+(camY+700)*0.08;
+        const step = cw*0.78; let k = Math.floor(camX*par/step);
+        for (let x=-(((camX*par)%step)+step)%step-step; x<W+cw; x+=step, k++) {
+          A.drawImg(ctx, k%2?'cloud-2':'cloud-1', x, yBase+hash(k*3.7+layer)*H*0.10, cw, ch, k%2===0, cloudA*(layer?0.95:0.8));
+        }
       }
-      // mist band
-      const mg = ctx.createLinearGradient(0, H * 0.34, 0, H);
-      mg.addColorStop(0, 'rgba(190,235,215,0)'); mg.addColorStop(0.6, 'rgba(170,225,205,.38)'); mg.addColorStop(1, 'rgba(140,205,185,.55)');
-      ctx.fillStyle = mg; ctx.fillRect(0, H * 0.3, W, H * 0.7);
-      // light rays
-      ctx.globalAlpha = mistA * 0.16; ctx.fillStyle = '#fffbe0';
-      for (let i = 0; i < 4; i++) {
-        const rx = ((i * 430 - camX * 0.18) % (W + 500) + W + 500) % (W + 500) - 250;
-        ctx.beginPath(); ctx.moveTo(rx, 0); ctx.lineTo(rx + 130 * u, 0); ctx.lineTo(rx + 330 * u, H); ctx.lineTo(rx + 90 * u, H); ctx.closePath(); ctx.fill();
-      }
-      ctx.restore();
     }
-    // mid lime canopy puffs on thin trunks
-    const par2 = 0.58, spacing2 = 430;
-    const start2 = Math.floor(camX * par2 / spacing2) - 1;
-    const baseY = H * 1.06 + (camY + 640) * 0.58;
-    for (let i = start2; i < start2 + Math.ceil(W / spacing2) + 3; i++) {
-      const x = i * spacing2 - camX * par2 + hash(i * 4.1) * 150;
-      const topY = baseY - H * (0.52 + hash(i * 6.3) * 0.30);
-      ctx.fillStyle = 'rgba(74,94,52,.85)';
-      ctx.fillRect(x - 11 * u, topY + 60 * u, 22 * u, baseY - topY);
-      const spr = A.puffSprite(Math.abs(i) % 4, hash(i * 8) < 0.35);
-      const pw = (330 + hash(i * 9) * 130) * u * (1 + alt * 0.15);
-      ctx.drawImage(spr, x - pw / 2, topY - pw * 0.30, pw, pw * 0.83);
-      if (hash(i * 11) < 0.7) ctx.drawImage(A.puffSprite((Math.abs(i) + 1) % 4), x - pw * 0.72, topY + pw * 0.24, pw * 0.66, pw * 0.55);
+    // distant jungle tile (teal mist) — fills lower 70%
+    const djH = H*0.86, djW = djH*2.5;
+    const djY = H - djH - H*0.17 + (camY+700)*0.16 + alt*H*0.42;
+    A.tileX(ctx,'distant-jungle', camX*0.15, djY, djW, djH, 0.02, clamp(1-alt*0.85,0,1)*(theme==='waterfall'?0.35:1), false, W);
+    // mist band
+    const mg = ctx.createLinearGradient(0,H*0.30,0,H);
+    mg.addColorStop(0,'rgba(190,235,215,0)'); mg.addColorStop(.65,'rgba(170,225,205,.30)'); mg.addColorStop(1,'rgba(140,205,185,.42)');
+    ctx.save(); ctx.globalAlpha = clamp(1-alt*1.1,0,1); ctx.fillStyle=mg; ctx.fillRect(0,H*0.3,W,H*0.7); ctx.restore();
+    // mid canopy rows (two depths, overlap-tiled, fills frame)
+    drawCanopyRow(camX, camY, alt, 0.38, 0.78, 0.10, 0.88);
+    if (theme === 'waterfall' && alt < 0.8) drawWaterfall(camX, camY, (1-alt)*0.92);
+    if (theme!=='waterfall'||alt>0.55) drawCanopyRow(camX, camY, alt, 0.58, 1.0, 0.38, 1);
+    // god rays
+    ctx.save(); ctx.globalAlpha = clamp(1-alt,0,1)*0.13; ctx.fillStyle='#fffbe0';
+    for (let i=0;i<4;i++){ const rx=((i*470-camX*0.18)%(W+560)+(W+560))%(W+560)-280;
+      ctx.beginPath(); ctx.moveTo(rx,0); ctx.lineTo(rx+120*u,0); ctx.lineTo(rx+340*u,H); ctx.lineTo(rx+80*u,H); ctx.closePath(); ctx.fill(); }
+    ctx.restore();
+    if (dark) { ctx.fillStyle='rgba(10,36,28,'+dark+')'; ctx.fillRect(0,0,W,H); }
+  }
+  function drawCanopyRow(camX, camY, alt, par, scaleH, yFrac, alpha) {
+    const u = U(), cw = 620*u*scaleH*1.55, ch = cw*0.72;
+    const yBase = H*yFrac + (camY+700)*par*0.55 + alt*H*0.55;
+    if (yBase > H+ch) return;
+    const step = cw*0.60; let k = Math.floor(camX*par/step);
+    ctx.save(); ctx.globalAlpha = alpha*clamp(1-alt*0.55,0.25,1);
+    for (let x=-(((camX*par)%step)+step)%step-step; x<W+cw; x+=step, k++) {
+      const name = ['canopy-1','canopy-2','canopy-3','bush-dark'][Math.abs(k)%4];
+      const sway = Math.sin(time*0.7+k*1.7)*4*u;
+      A.drawImg(ctx, name, x+sway, yBase+hash(k*5.3)*H*0.09-ch*0.5, cw, ch, k%2===0);
+      if (hash(k*9.1)<0.5) A.drawImg(ctx,'bush-flowers', x+cw*0.34, yBase+ch*0.16, cw*0.52, cw*0.40, k%3===0, .95);
     }
+    ctx.restore();
   }
   function drawWaterfall(camX, camY, alpha) {
-    ctx.save(); ctx.globalAlpha = clamp(alpha, 0, 1);
-    // vertical streak curtain
-    const par = 0.35;
-    for (let x = -40; x < W + 40; x += 26) {
-      const idx = Math.floor((x + camX * par) / 26);
-      const wob = Math.sin(time * 1.4 + idx * 1.7) * 5;
-      ctx.fillStyle = idx % 3 === 0 ? 'rgba(230,250,252,.55)' : idx % 3 === 1 ? 'rgba(150,215,228,.45)' : 'rgba(110,190,210,.40)';
-      ctx.fillRect(x + wob, 0, 15 + hash(idx) * 12, H);
-    }
-    ctx.fillStyle = 'rgba(240,255,255,.20)';
-    for (let i = 0; i < 40; i++) {
-      const x = (hash(i * 3.3) * (W + 200) - (camX * 0.5 % 200) + W) % (W + 200) - 100;
-      const y = (hash(i * 7.1) * H + time * (140 + hash(i) * 160)) % H;
-      ctx.fillRect(x, y, 3, 34 + hash(i * 2) * 40);
-    }
-    // mist at base
-    const mg = ctx.createLinearGradient(0, H * 0.55, 0, H);
-    mg.addColorStop(0, 'rgba(255,255,255,0)'); mg.addColorStop(1, 'rgba(255,255,255,.75)');
-    ctx.fillStyle = mg; ctx.fillRect(0, H * 0.5, W, H * 0.5);
+    ctx.save(); ctx.globalAlpha = clamp(alpha,0,1);
+    // pyramid landmark
+    const px = W*0.72 - (camX*0.18 % (W*1.4));
+    A.drawImg(ctx,'pyramid', px, H*0.16+(camY+700)*0.06, 460*U(), 362*U(), false, .8);
+    A.drawImg(ctx,'rainbow', W*0.30-(camX*0.10%(W)), -H*0.06, W*0.62, W*0.335, false, .75);
+    // waterfall curtain tiles (scroll down for flow)
+    const tw = 420*U(), th = tw*1.35, flow = (time*46)%th;
+    for (let x=-tw; x<W+tw; x+=tw*0.92) for (let y=-th+flow; y<H; y+=th)
+      A.drawImg(ctx,'waterfall', x-((camX*0.25)%(tw*0.92)), y, tw, th, false, .88);
+    const mg = ctx.createLinearGradient(0,H*0.55,0,H);
+    mg.addColorStop(0,'rgba(255,255,255,0)'); mg.addColorStop(1,'rgba(255,255,255,.7)');
+    ctx.fillStyle=mg; ctx.fillRect(0,H*0.5,W,H*0.5);
     ctx.restore();
   }
   function drawGround(camX, camY) {
-    const gy = sy(0);
-    if (gy > H + 160) return;
+    const gy = sy(0), u = U();
+    if (gy > H + 220) { drawFgFringe(camX); return; }
     const theme = themeOf(run.world);
     if (theme === 'waterfall') {
-      // water surface
-      const g = ctx.createLinearGradient(0, gy - 6, 0, H);
-      g.addColorStop(0, '#9fe0ea'); g.addColorStop(0.25, '#4fb3c9'); g.addColorStop(1, '#247b96');
-      ctx.fillStyle = g; ctx.fillRect(0, gy - 4, W, H - gy + 8);
-      ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 3;
-      for (let i = 0; i < 26; i++) {
-        const x = ((i * 173 - camX * 0.9) % (W + 220) + W + 220) % (W + 220) - 110;
-        const y = gy + 12 + hash(i * 3) * Math.max(20, H - gy - 24);
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + 26, y - 5, x + 56, y); ctx.stroke();
+      const g = ctx.createLinearGradient(0,gy-6,0,H);
+      g.addColorStop(0,'#9fe0ea'); g.addColorStop(.25,'#4fb3c9'); g.addColorStop(1,'#247b96');
+      ctx.fillStyle=g; ctx.fillRect(0,gy-4,W,H-gy+8);
+      A.tileX(ctx,'water-reeds', camX*0.92, gy-150*u, 620*u, 209*u, 0.30, 1, true, W);
+      const spacing=640, start=Math.floor(camX/spacing)-1;
+      for (let i=start;i<start+Math.ceil(W/spacing)+3;i++){
+        const x=sx(i*spacing+hash(i*5)*300);
+        if (hash(i*7)<0.8) { const rw=210*u; A.drawImg(ctx, i%2?'rock-2':'rock-1', x-rw/2, gy-rw*0.42, rw, rw*0.72, i%3===0); }
       }
-      // rocks + reeds + lily
-      const spacing = 520, start = Math.floor(camX / spacing) - 1;
-      for (let i = start; i < start + Math.ceil(W / spacing) + 3; i++) {
-        const wx = i * spacing + hash(i * 5) * 260, x = sx(wx);
-        if (hash(i * 7) < 0.75) ctx.drawImage(A.rockSprite(Math.abs(i) % 3), x - 95, gy - 62, 190, 134);
-        ctx.strokeStyle = '#2e8b57'; ctx.lineWidth = 4; ctx.lineCap = 'round';
-        for (let rIdx = 0; rIdx < 6; rIdx++) {
-          const rx = x + 120 + rIdx * 13, rh = 74 + hash(i * 13 + rIdx) * 66;
-          ctx.beginPath(); ctx.moveTo(rx, gy + 16); ctx.quadraticCurveTo(rx + Math.sin(time * 1.6 + rIdx) * 7, gy + 16 - rh * 0.6, rx + Math.sin(time * 1.6 + rIdx) * 12, gy + 16 - rh); ctx.stroke();
-        }
-        if (hash(i * 17) < 0.6) {
-          A.ell(ctx, x + 230, gy + 26, 34, 11); ctx.fillStyle = '#3fae5a'; ctx.fill();
-          A.circ(ctx, x + 238, gy + 18, 8); ctx.fillStyle = '#ffb3d9'; ctx.fill();
-        }
-      }
-      return;
+      drawFgFringe(camX); return;
     }
-    // forest floor: dark soil + grass/fern strip
-    const g = ctx.createLinearGradient(0, gy - 30, 0, H);
-    g.addColorStop(0, '#2e6b34'); g.addColorStop(0.3, '#1e5228'); g.addColorStop(1, '#123a1e');
-    ctx.fillStyle = g; ctx.fillRect(0, gy - 26, W, H - gy + 30);
-    const spacing = 250, start = Math.floor(camX / spacing) - 1;
-    for (let i = start; i < start + Math.ceil(W / spacing) + 3; i++) {
-      const wx = i * spacing + hash(i * 3) * 60, x = sx(wx);
-      const spr = A.grassSprite(Math.abs(i) % 3);
-      const gw = 310 * camScale() + 90;
-      ctx.drawImage(spr, x - gw / 2, gy - gw * 0.52, gw, gw * 0.57);
-      if (hash(i * 19) < 0.30) ctx.drawImage(A.rockSprite(Math.abs(i) % 3), x + 60, gy - 58, 150, 106);
+    const g = ctx.createLinearGradient(0,gy-30,0,H);
+    g.addColorStop(0,'#2e6b34'); g.addColorStop(.3,'#1e5228'); g.addColorStop(1,'#0f3319');
+    ctx.fillStyle=g; ctx.fillRect(0,gy-24,W,H-gy+28);
+    // bush/flower row behind grass
+    const bw=520*u; let k=Math.floor(camX*0.96/(bw*0.62));
+    for (let x=-(((camX*0.96)%(bw*0.62))+(bw*0.62))%(bw*0.62)-bw; x<W+bw; x+=bw*0.62, k++) {
+      A.drawImg(ctx, ['bush-palm','bush-flowers','flowers','bush-dark'][Math.abs(k)%4], x, gy-bw*0.46, bw, bw*0.52, k%2===0);
+    }
+    // grass strip (asset, overlap tile, sway)
+    const gw=560*u, step=gw*0.58; k=Math.floor(camX/step);
+    for (let x=-(((camX)%step)+step)%step-step; x<W+gw; x+=step, k++) {
+      const sway=Math.sin(time*1.4+k)*3*u;
+      A.drawImg(ctx, ['grass-1','grass-2','grass-3'][Math.abs(k)%3], x+sway, gy-gw*0.34, gw, gw*0.40, k%2===0);
+    }
+    const spacing=780, start=Math.floor(camX/spacing)-1;
+    for (let i=start;i<start+Math.ceil(W/spacing)+3;i++){
+      if (hash(i*19)<0.4){ const x=sx(i*spacing+hash(i*3)*360), rw=190*u;
+        A.drawImg(ctx, i%2?'rock-1':'rock-2', x, gy-rw*0.40, rw, rw*0.72, i%3===0); }
+    }
+    drawFgFringe(camX);
+  }
+  function drawFgFringe(camX) {
+    // foreground grass fringe parallax 1.18, always present (depth)
+    const u=U(), gw=640*u, step=gw*0.60, off=camX*1.18;
+    let k=Math.floor(off/step);
+    ctx.save(); ctx.globalAlpha=.92;
+    for (let x=-(((off)%step)+step)%step-step; x<W+gw; x+=step, k++) {
+      const sway=Math.sin(time*1.1+k*2.1)*5*u;
+      A.drawImg(ctx, ['grass-2','grass-3','grass-1'][Math.abs(k)%3], x+sway, H-gw*0.30, gw, gw*0.36, k%2===0);
+    }
+    ctx.restore();
+    // falling leaves + butterflies (ambient life)
+    for (let i=0;i<14;i++){
+      const lx=((hash(i*7.3)* (W+300) - camX*0.6 - time*(24+hash(i)*30))%(W+300)+(W+300))%(W+300)-150;
+      const ly=(hash(i*3.9)*H + time*(34+hash(i*2)*40))%(H+60)-30;
+      ctx.save(); ctx.translate(lx+Math.sin(time*2+i)*18, ly); ctx.rotate(time*1.6+i);
+      ctx.fillStyle=i%3?'rgba(140,220,80,.85)':'rgba(240,200,70,.9)';
+      A.ell(ctx,0,0,9*u,4.5*u,.5); ctx.fill(); ctx.restore();
+    }
+    for (let i=0;i<3;i++){
+      const bx=((hash(i*11.7)*(W+400)-camX*0.45+time*36)%(W+400)+(W+400))%(W+400)-200;
+      const by=H*(0.34+i*0.16)+Math.sin(time*1.7+i*2.4)*36*u;
+      const flap=Math.abs(Math.sin(time*14+i))*0.9+0.15;
+      ctx.save(); ctx.translate(bx,by); ctx.fillStyle=['#ff9ad5','#ffd93b','#8ad5ff'][i];
+      A.ell(ctx,-9*u*flap,0,11*u*flap,7*u,-.5); ctx.fill();
+      A.ell(ctx, 9*u*flap,0,11*u*flap,7*u,.5); ctx.fill();
+      ctx.fillStyle='#4a3418'; A.ell(ctx,0,0,3*u,8*u); ctx.fill(); ctx.restore();
     }
   }
   function drawForegroundTrunks(camX, camY) {
-    // thick brown fg trunks with spiral vine, sparse, parallax 1.0 (world-locked-ish)
     if (run.tutorial) return;
-    const spacing = 1520, start = Math.floor(camX / spacing) - 1;
-    const gy = sy(0);
-    for (let i = start; i < start + Math.ceil(W / spacing) + 3; i++) {
-      if (hash(i * 23.7) < 0.30) continue;
-      const wx = i * spacing + hash(i * 5.1) * 420;
-      const x = sx(wx);
-      const wdt = (50 + hash(i * 7) * 26) * camScale() + 20;
-      const topY = -H * 0.25 + (camY + 640) * 0.55;
-      A.trunk(ctx, x, topY, Math.min(H + 40, gy + 30), wdt, Math.abs(i) * 7 + 3, true);
-      // canopy puff at top of fg trunk when low
-      if (altitude() < 0.55) {
-        const pw = 400 * U();
-        ctx.drawImage(A.puffSprite(Math.abs(i) % 4), x - pw / 2, topY - pw * 0.34, pw, pw * 0.83);
-      }
+    const spacing=1950, start=Math.floor(camX/spacing)-1, gy=sy(0), u=U();
+    for (let i=start;i<start+Math.ceil(W/spacing)+3;i++){
+      if (hash(i*23.7)<0.25) continue;
+      const wx=i*spacing+hash(i*5.1)*420, x=sx(wx);
+      const topY=-H*0.30+(camY+700)*0.50;
+      A.trunk(ctx, x, topY, Math.min(H+60, gy+40), 64, Math.abs(i)*7+3);
+      if (altitude()<0.6){ const cw=560*u;
+        A.drawImg(ctx, ['canopy-1','canopy-2','canopy-3'][Math.abs(i)%3], x-cw/2, topY-cw*0.30, cw, cw*0.72, i%2===0); }
     }
   }
   function drawBestSign() {
@@ -759,7 +706,7 @@
       if (x < -90 || x > W + 90 || y < -90 || y > H + 90) continue;
       const bob = Math.sin(time * 3 + b.x * 0.02) * 4;
       if (b.big) { A.drawBanana(ctx, x, y + bob, 96, Math.sin(time * 2) * 0.18, true); A.sparkle(ctx, x + 34, y - 30 + bob, 15, time * 2); }
-      else A.drawBanana(ctx, x, y + bob, 30 * camScale() + 9, Math.sin(time * 2.4 + b.x * 0.03) * 0.22);
+      else A.drawBanana(ctx, x, y + bob, 46 * camScale() + 12, Math.sin(time * 2.4 + b.x * 0.03) * 0.22);
     }
     // pickups
     for (const p of pickups) {
@@ -807,7 +754,7 @@
     }
     // current vine to monkey hand
     const mx = sx(run.x), my = sy(run.y);
-    const ms = 30 * camScale() + 13; // monkey scale: ~6-8% of screen height
+    const ms = 50 * camScale() + 6;
     if (run.mode === 'swing' && run.anchor) {
       A.vine(ctx, sx(run.anchor.x), sy(run.anchor.y) + 8, mx + Math.sin(-run.theta) * -ms * 0.1, my - ms * 0.95, 0, time);
     }
@@ -820,7 +767,7 @@
     if (run.stunT > 0 && Math.floor(time * 14) % 2 === 0) ctx.globalAlpha = 0.55;
     A.monkey(ctx, mx, my, ms, run.mode === 'stand' ? 'front' : 'side', {
       outfit: save.outfit, rot, phase: run.phase, air: run.mode === 'air',
-      grip: run.mode === 'swing', dive: diving, wingsuit: save.upgrades.wingsuit > 0 && run.mode === 'air',
+      grip: run.mode === 'swing', dive: diving, time, velocity:{x:run.vx,y:run.vy}, ropeAngle: run.anchor?Math.atan2(sy(run.anchor.y)-my, sx(run.anchor.x)-mx):undefined, pose: run.mode==='dead'?'dead':undefined, wingsuit: save.upgrades.wingsuit > 0 && run.mode === 'air',
       grin: run.mode === 'dead' ? 0.1 : 0.8, blink: (time % 3.4) < 0.12
     });
     ctx.globalAlpha = 1;
@@ -907,24 +854,16 @@
     for (let i = 0; i < 6; i++) {
       const x = (i / 5) * W + Math.sin(time * 0.4 + i) * 8;
       const pw = W * 0.34;
-      ctx.drawImage(A.puffSprite(i % 4), x - pw / 2, H - pw * 0.42, pw, pw * 0.83);
+      A.drawImg(ctx, ['canopy-1','canopy-2','canopy-3','bush-dark'][i%4], x-pw/2, H-pw*0.40, pw, pw*0.72, i%2===0);
     }
-    ctx.drawImage(A.grassSprite(0), -40, H - 92 * u, W * 0.4, 110 * u);
-    ctx.drawImage(A.grassSprite(1), W * 0.62, H - 92 * u, W * 0.42, 110 * u);
-    // vine from top right of logo, big monkey hanging
-    const bob = Math.sin(time * 1.6) * 9 * u;
-    const sway = Math.sin(time * 1.1) * 0.035;
-    const monkeyX = W * 0.462, monkeyY = H * 0.505 + bob, ms = Math.min(H * 0.238, W * 0.165);
-    ctx.save(); ctx.translate(monkeyX + ms * 1.04, -10); ctx.rotate(sway);
-    ctx.strokeStyle = '#6d3c14'; ctx.lineWidth = 15 * u; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(10 * u, monkeyY * 0.5, 0, monkeyY - ms * 0.58 + 10); ctx.stroke();
-    ctx.strokeStyle = '#96602e'; ctx.lineWidth = 6 * u;
-    ctx.beginPath(); ctx.moveTo(-4 * u, 0); ctx.quadraticCurveTo(5 * u, monkeyY * 0.5, -4 * u, monkeyY - ms * 0.58 + 10); ctx.stroke();
+    A.drawImg(ctx,'grass-1',-40,H-120*u,W*0.42,150*u);
+    A.drawImg(ctx,'grass-2',W*0.60,H-120*u,W*0.44,150*u,true);
+    // hero monkey (AI painterly art) hanging beside logo
+    const heroH = Math.min(H*0.72, W*0.46);
+    ctx.save(); ctx.translate(W*0.47, H*0.30); ctx.rotate(Math.sin(time*1.1)*0.03); ctx.translate(-W*0.47,-H*0.30);
+    if (!A.heroImage(ctx,'hero-hang', W*0.47, H*0.88+Math.sin(time*1.6)*7*u, heroH)) A.monkey(ctx,W*0.47,H*0.52,ms,'front',{outfit:save.outfit,armUp:true,grin:1,phase:time});
     ctx.restore();
-    A.monkey(ctx, monkeyX, monkeyY, ms, 'front', { outfit: save.outfit, armUp: true, grin: 1, phase: time * 1.4, blink: (time % 3.8) < 0.12, rot: sway * 0.7 });
-    // banana bunch bottom-left of monkey
-    A.drawBanana(ctx, monkeyX - ms * 1.05, H * 0.90, 120 * u, 0.7);
-    A.drawBanana(ctx, monkeyX - ms * 0.88, H * 0.93, 104 * u, 1.05);
+    A.bananaBunch(ctx, W*0.30, H*0.90, 150*u, 0.2);
     // logo top-center
     A.logo(ctx, W * 0.50, H * 0.168, Math.min(W / 1280, H / 720) * 1.02);
     // bank pill top-right
@@ -950,34 +889,26 @@
   function drawStory() {
     const u = U();
     drawWorldBackground(300, -640, { theme: 'forest', alt: 0, dark: 0.42 });
-    // rocks
-    ctx.drawImage(A.rockSprite(0), W * 0.02, H * 0.34, W * 0.30, W * 0.21);
-    ctx.drawImage(A.rockSprite(2), W * 0.66, H * 0.48, W * 0.32, W * 0.22);
-    ctx.drawImage(A.rockSprite(1), W * 0.28, H * 0.62, W * 0.52, W * 0.36);
-    A.trunk(ctx, W * 0.06, -40, H, 84 * u, 17, true);
-    A.trunk(ctx, W * 0.94, -40, H, 88 * u, 19, true);
-    ctx.drawImage(A.grassSprite(2), -30, H - 110 * u, W * 0.5, 130 * u);
-    ctx.drawImage(A.grassSprite(0), W * 0.55, H - 110 * u, W * 0.5, 130 * u);
+    A.drawImg(ctx,'rock-1', W*0.00, H*0.30, W*0.34, W*0.24);
+    A.drawImg(ctx,'rock-2', W*0.64, H*0.44, W*0.36, W*0.21, true);
+    A.drawImg(ctx,'rock-1', W*0.24, H*0.58, W*0.56, W*0.40);
+    A.trunk(ctx, W*0.05, -40, H, 70, 17); A.trunk(ctx, W*0.95, -40, H, 74, 19);
+    A.drawImg(ctx,'grass-3',-30,H-130*u,W*0.52,160*u);
+    A.drawImg(ctx,'grass-1',W*0.52,H-130*u,W*0.52,160*u,true);
+    A.drawImg(ctx,'bush-flowers',W*0.02,H*0.72,W*0.24,W*0.19);
+    A.drawImg(ctx,'flowers',W*0.76,H*0.74,W*0.22,W*0.16,true);
     // thought bubble with banana bunch
     const bx = W * 0.52, by = H * 0.235 + Math.sin(time * 1.8) * 6 * u;
     ctx.save();
-    ctx.fillStyle = 'rgba(255,246,248,.96)'; ctx.strokeStyle = 'rgba(230,200,210,.9)'; ctx.lineWidth = 3;
-    for (const b of [[0, 0, 118], [-96, 20, 76], [98, 18, 80], [-50, -50, 82], [54, -52, 86], [0, 42, 88]]) {
-      A.circ(ctx, bx + b[0] * u, by + b[1] * u, b[2] * u); ctx.fill();
-    }
-    // banana bunch inside
-    for (let i = 0; i < 9; i++) {
-      const a = -0.9 + i * 0.22;
-      A.drawBanana(ctx, bx + Math.sin(a) * 70 * u, by - 34 * u + Math.abs(Math.sin(a)) * 18 * u, 80 * u, a + 0.4);
-    }
-    A.circ(ctx, bx - 128 * u, by + 150 * u, 24 * u); ctx.fill();
-    A.circ(ctx, bx - 176 * u, by + 196 * u, 15 * u); ctx.fill();
+    ctx.fillStyle = 'rgba(255,246,248,.96)';
+    for (const b of [[0,0,118],[-96,20,76],[98,18,80],[-50,-50,82],[54,-52,86],[0,42,88]]) { A.circ(ctx,bx+b[0]*u,by+b[1]*u,b[2]*u); ctx.fill(); }
+    A.bananaBunch(ctx, bx, by+6*u, 190*u, Math.sin(time*2)*0.06);
+    A.circ(ctx,bx-128*u,by+150*u,24*u); ctx.fill();
+    A.circ(ctx,bx-176*u,by+196*u,15*u); ctx.fill();
     ctx.restore();
-    // girl + hero on rock
-    const gs = Math.min(H * 0.215, W * 0.125);
-    A.monkey(ctx, W * 0.395, H * 0.50 + Math.sin(time * 2) * 4 * u, gs, 'front', { girl: true, grin: 0.55, blink: (time % 3.1) < 0.12, phase: time });
-    A.monkey(ctx, W * 0.595, H * 0.565 + Math.sin(time * 2 + 1) * 4 * u, gs * 1.04, 'front', { outfit: save.outfit, grin: 0.25, holdBananas: true, phase: time });
-    A.drawBanana(ctx, W * 0.595, H * 0.565 + gs * 1.30, 72 * u, 0.8);
+    const heroH2 = Math.min(H*0.52, W*0.34);
+    if (!A.heroImage(ctx,'girl-stand', W*0.395, H*0.80+Math.sin(time*2)*4*u, heroH2*0.92)) {}
+    if (!A.heroImage(ctx,'hero-stand', W*0.60, H*0.86+Math.sin(time*2+1)*4*u, heroH2)) {}
     A.text(ctx, 'She dreams of a mountain of bananas…', W / 2, H * 0.845, 30 * u, '#fff', 'center', 'rgba(20,50,40,.85)');
     A.text(ctx, 'Tap to Continue', W / 2, H * 0.925, 42 * u, '#fff', 'center', 'rgba(20,50,40,.9)');
     // skip
@@ -1018,7 +949,7 @@
     buttons.push({ x: p.x + p.w * 0.14, y: rowY2 - 58 * u, w: p.w * 0.72, h: 116 * u, action: 'endGame' });
     // banana total count-up
     A.bankPill(ctx, p.x + p.w / 2 - 130 * u, p.y + p.h - 96 * u, 260 * u, 58 * u, Math.round(bankDisplay), false);
-    A.text(ctx, Math.floor(run.dist) + ' m  ·  ' + run.bananas + ' bananas this run', p.x + p.w / 2, p.y + 74 * u, 32 * u, '#6d4a26', 'center');
+    A.text(ctx, Math.floor(run.dist) + ' m  ·  ' + run.bananas + ' bananas this run', p.x + p.w / 2, p.y + p.h*0.20, 32 * u, '#6d4a26', 'center');
     ctx.restore();
   }
   function drawPlaySceneFrozen() {
@@ -1270,8 +1201,8 @@
     (function(){ const gy=H*0.86; const g=ctx.createLinearGradient(0,gy,0,H); g.addColorStop(0,'#9fe0ea'); g.addColorStop(1,'#247b96'); ctx.fillStyle=g; ctx.fillRect(0,gy,W,H-gy); ctx.strokeStyle='rgba(255,255,255,.7)'; ctx.lineWidth=3; for(let i=0;i<22;i++){ const x=((i*197-time*40)%(W+200)+W+200)%(W+200)-100; const y=gy+14+hash(i*3)*(H-gy-24); ctx.beginPath(); ctx.moveTo(x,y); ctx.quadraticCurveTo(x+26,y-5,x+56,y); ctx.stroke(); } })();
     const u = U(), p = panelRect(0.68, 0.84);
     A.parchment(ctx, p.x, p.y, p.w, p.h, 37);
-    A.text(ctx, 'MISSIONS', p.x + p.w / 2, p.y + 66 * u, 44 * u, '#6d4a26', 'center');
-    let cy = p.y + 140 * u;
+    A.text(ctx, 'MISSIONS', p.x + p.w / 2, p.y + 88 * u, 44 * u, '#fff', 'center', 'rgba(80,55,20,.92)');
+    let cy = p.y + 196 * u;
     for (const m of save.missions) {
       const def = MISSION_POOL[m.pool], prog = missionProgress(m);
       const left = def.target - prog;
@@ -1282,34 +1213,31 @@
         A.text(ctx, '+' + m.justClaimed.reward + ' collected!', p.x + 182 * u, cy + 26 * u, 26 * u, '#96702f', 'left');
       } else {
         if (m.isNew) {
-          ctx.save(); ctx.translate(p.x + 104 * u, cy - 8 * u); ctx.rotate(-0.3);
+          ctx.save(); ctx.translate(p.x + 138 * u, cy - 8 * u); ctx.rotate(-0.3);
           A.text(ctx, 'NEW!', 0, 0, 30 * u, '#f0a81c', 'center', 'rgba(120,70,10,.85)'); ctx.restore();
         }
         const label = def.text + (def.stat === 'bananasTotal' && left > 0 ? ' (' + left + ' left).' : '');
-        A.text(ctx, label, p.x + 150 * u, cy - 14 * u, 30 * u, m.done ? '#4a7d2e' : '#8a6a1e', 'left');
+        A.text(ctx, label, p.x + 196 * u, cy - 14 * u, 30 * u, m.done ? '#4a7d2e' : '#8a6a1e', 'left');
         // progress slots
         const slots = 3, filled = Math.round(prog / def.target * slots);
         for (let i = 0; i < slots; i++) {
-          A.drawBanana(ctx, p.x + 170 * u + i * 54 * u, cy + 30 * u, 44 * u, 0.3);
+          A.drawBanana(ctx, p.x + 216 * u + i * 54 * u, cy + 30 * u, 44 * u, 0.3);
           if (i >= filled) { ctx.save(); ctx.globalAlpha = 0.45; ctx.restore(); }
         }
         ctx.save(); ctx.globalAlpha = 0.35; ctx.fillStyle = '#8a7a5a';
-        for (let i = filled; i < slots; i++) { A.circ(ctx, p.x + 170 * u + i * 54 * u, cy + 30 * u, 20 * u); ctx.fill(); }
+        for (let i = filled; i < slots; i++) { A.circ(ctx, p.x + 216 * u + i * 54 * u, cy + 30 * u, 20 * u); ctx.fill(); }
         ctx.restore();
-        A.text(ctx, prog + ' / ' + def.target, p.x + 170 * u + slots * 54 * u + 16 * u, cy + 30 * u, 25 * u, '#96702f', 'left');
-        A.drawBanana(ctx, p.x + p.w - 150 * u, cy + 4 * u, 46 * u, 0.3);
-        A.text(ctx, '+' + def.reward, p.x + p.w - 104 * u, cy + 4 * u, 28 * u, '#8a6a1e', 'left');
-        if (m.done) A.checkIcon(ctx, p.x + p.w - 128 * u, cy + 4 * u, 54 * u);
+        A.text(ctx, prog + ' / ' + def.target, p.x + 216 * u + slots * 54 * u + 16 * u, cy + 30 * u, 25 * u, '#96702f', 'left');
+        A.drawBanana(ctx, p.x + p.w - 196 * u, cy + 4 * u, 46 * u, 0.3);
+        A.text(ctx, '+' + def.reward, p.x + p.w - 150 * u, cy + 4 * u, 28 * u, '#8a6a1e', 'left');
+        if (m.done) A.checkIcon(ctx, p.x + p.w - 172 * u, cy + 4 * u, 54 * u);
       }
       cy += 118 * u;
     }
     A.text(ctx, 'Tap to continue', p.x + p.w / 2, p.y + p.h - 62 * u, 34 * u, '#6d4a26', 'center');
-    // monkey left holding bananas, girl right
-    const ms = Math.min(H * 0.195, W * 0.115);
-    A.monkey(ctx, p.x - ms * 0.28, p.y + p.h - ms * 1.72, ms, 'front', { outfit: save.outfit, holdBananas: true, grin: 1, phase: time });
-    A.drawBanana(ctx, p.x - ms * 0.28, p.y + p.h - ms * 0.42, 76 * u, 0.7);
-    A.drawBanana(ctx, p.x - ms * 0.10, p.y + p.h - ms * 0.46, 66 * u, 1.0);
-    A.monkey(ctx, p.x + p.w + ms * 0.30, p.y + p.h - ms * 1.66, ms * 0.96, 'front', { girl: true, grin: 0.6, blink: (time % 3.3) < 0.12, phase: time });
+    const flankH = Math.min(H*0.46, W*0.30);
+    A.heroImage(ctx,'hero-stand', p.x-40*u, p.y+p.h+6*u, flankH);
+    A.heroImage(ctx,'girl-stand', p.x+p.w+40*u, p.y+p.h+6*u, flankH*0.94, true);
     // banana rain
     for (const r of missionRain) A.drawBanana(ctx, r.x, r.y, 46 * u, r.rot);
     buttons.push({ x: 0, y: 0, w: W, h: H, action: 'missionsClose' });
@@ -1318,12 +1246,12 @@
     drawWorldBackground(200, -640, { theme: 'forest', alt: 0.05, dark: 0.25 });
     const u = U(), p = panelRect(0.56, 0.84);
     A.parchment(ctx, p.x, p.y, p.w, p.h, 43);
-    A.text(ctx, 'SETTINGS', p.x + p.w / 2, p.y + 70 * u, 46 * u, '#6d4a26', 'center');
+    A.text(ctx, 'SETTINGS', p.x + p.w / 2, p.y + 108 * u, 46 * u, '#6d4a26', 'center');
     const rows = [
       { label: 'Music', value: save.musicVol, action: 'musicVol' },
       { label: 'Sound FX', value: save.sfxVol, action: 'sfxVol' }
     ];
-    let cy = p.y + 150 * u;
+    let cy = p.y + 188 * u;
     for (const row of rows) {
       A.text(ctx, row.label, p.x + 90 * u, cy, 34 * u, '#6d4a26', 'left');
       const bx = p.x + p.w * 0.42, bw = p.w * 0.44;
@@ -1350,10 +1278,10 @@
     ctx.fillStyle = 'rgba(10,30,20,.45)'; ctx.fillRect(0, 0, W, H);
     const u = U(), p = panelRect(0.48, 0.72);
     A.parchment(ctx, p.x, p.y, p.w, p.h, 47);
-    A.text(ctx, 'PAUSED', p.x + p.w / 2, p.y + 76 * u, 50 * u, '#6d4a26', 'center');
-    A.text(ctx, Math.floor(run.dist) + ' m  ·  ' + run.bananas + ' bananas', p.x + p.w / 2, p.y + 128 * u, 29 * u, '#96702f', 'center');
+    A.text(ctx, 'PAUSED', p.x + p.w / 2, p.y + 112 * u, 50 * u, '#6d4a26', 'center');
+    A.text(ctx, Math.floor(run.dist) + ' m  ·  ' + run.bananas + ' bananas', p.x + p.w / 2, p.y + 160 * u, 29 * u, '#96702f', 'center');
     const items = [['Resume', 'resume'], ['Restart (R)', 'restartRun'], ['Settings', 'settings'], ['Quit to Title', 'home']];
-    let cy = p.y + 176 * u;
+    let cy = p.y + 204 * u;
     for (const it of items) {
       const bw = 380 * u, bh = 80 * u, bx = p.x + p.w / 2 - bw / 2;
       A.woodButton(ctx, bx, cy, bw, bh, it[0], { seed: 163 + cy, size: 34 * u });
@@ -1372,11 +1300,11 @@
     A.parchment(ctx, p.x, p.y, p.w, p.h, 53);
     A.text(ctx, POPUPS[id].title, p.x + p.w / 2, p.y + 18 * u, 44 * u, '#fff', 'center', 'rgba(80,55,20,.9)');
     // illustration
-    const ix = p.x + p.w / 2, iy = p.y + p.h * 0.40;
+    const ix = p.x + p.w / 2, iy = p.y + p.h * 0.34;
     if (id === 'dive') {
       ctx.save(); ctx.strokeStyle = 'rgba(232,58,46,.85)'; ctx.lineWidth = 16 * u; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(ix - 190 * u, iy - 90 * u); ctx.quadraticCurveTo(ix - 40 * u, iy - 30 * u, ix + 90 * u, iy + 70 * u); ctx.stroke(); ctx.restore();
-      A.monkey(ctx, ix + 110 * u, iy + 60 * u, 62 * u, 'side', { outfit: save.outfit, dive: true, rot: 0.7, grin: 0.7, phase: time * 3 });
+      A.monkey(ctx, ix + 110 * u, iy + 30 * u, 46 * u, 'side', { outfit: save.outfit, dive: true, rot: 0.7, grin: 0.7, phase: time * 3 });
       A.finger(ctx, ix + 240 * u, iy + 130 * u, 84 * u, true);
     } else if (id === 'spiky') {
       A.spikyPlant(ctx, ix, iy + 110 * u, 110 * u, time);
@@ -1391,7 +1319,7 @@
         A.drawBanana(ctx, ix + 60 * u + Math.cos(a) * 150 * u, iy - 20 * u + Math.sin(a) * 105 * u, 52 * u, a);
       }
     }
-    wrapText(POPUPS[id].body, p.x + p.w / 2, p.y + p.h * 0.64, p.w * 0.62, 28 * u, '#7a5a30', 'center');
+    wrapText(POPUPS[id].body, p.x + p.w / 2, p.y + p.h * 0.66, p.w * 0.58, 27 * u, '#7a5a30', 'center');
     // wrapText centers per line only if align center and x center — handled since text align center
     const bs = 104 * u;
     A.woodButton(ctx, p.x + p.w - bs - 56 * u, p.y + p.h - bs - 48 * u, bs, bs * 0.88, null, { seed: 167, icon: (c, cx, cy, s) => A.playTri(c, cx, cy, s) });
@@ -1597,7 +1525,8 @@
   /* ---------------- main loop ---------------- */
   let lastTs = 0, accumulator = 0;
   function frame(ts) {
-    requestAnimationFrame(frame);
+    A.loadAssets(); if (Snd.setIntensity) Snd.setIntensity(0.3);
+  requestAnimationFrame(frame);
     if (!lastTs) lastTs = ts;
     let dt = Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
@@ -1620,6 +1549,7 @@
     for (const r of missionRain) { r.y += r.vy * dt; r.rot += r.vr * dt; }
     missionRain = missionRain.filter(r => r.y < H + 60);
 
+    if (Snd.setIntensity) Snd.setIntensity(state==='play'||state==='tutorial'?0.85:0.3);
     const paused = overlay && overlay.kind === 'popup';
     if ((state === 'play' || state === 'tutorial') && !paused) {
       accumulator += dt;
@@ -1634,9 +1564,21 @@
     }
     render();
   }
+  function drawLoading() {
+    const g = ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,'#ffe0a0'); g.addColorStop(1,'#2e7d4f');
+    ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+    const u=U();
+    if (window.UIArt) UIArt.logo(ctx, W/2, H*0.34, Math.min(W/1280,H/720)*1.02);
+    A.text(ctx,'Growing the jungle…', W/2, H*0.58, 34*u, '#fff','center','rgba(40,80,40,.8)');
+    const bw=Math.min(W*0.55,560*u), bx=W/2-bw/2, by=H*0.64;
+    A.rr(ctx,bx,by,bw,26*u,13*u); ctx.fillStyle='rgba(60,40,15,.45)'; ctx.fill();
+    A.rr(ctx,bx,by,Math.max(26*u,bw*A.progress),26*u,13*u); ctx.fillStyle='#83cc32'; ctx.fill();
+    A.drawBanana(ctx, bx+bw*A.progress, by+13*u, 44*u, 0.4);
+  }
   function render() {
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     buttons = [];
+    if (!A.loaded) { drawLoading(); return; }
     if (state === 'title') drawTitle();
     else if (state === 'story') drawStory();
     else if (state === 'play' || state === 'tutorial') drawPlayScene();
@@ -1660,7 +1602,7 @@
 
   /* ---------------- debug hooks (bot / screenshots) ---------------- */
   window.__game = {
-    version: 'v2',
+    version: 'v3',
     get state() { return state; },
     get save() { return save; },
     get run() { return run; },

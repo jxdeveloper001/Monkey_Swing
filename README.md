@@ -1,9 +1,10 @@
-# MONKEY SWING v2
+# MONKEY SWING v3
 
 A one-touch endless vine-swinging game for the browser. Hold to grab a vine,
 release to fly — through a misty lime-canopy forest, golden clouds and a
-rainbow waterfall world. All art and music are drawn/generated in code;
-no image or audio assets, no build step.
+rainbow waterfall world. v3 professional rebuild: original AI-generated painterly layered jungle
+assets (embedded, optimized WebP), rigged animated monkey, professional
+wood/parchment UI kit, original procedural music/SFX, no build step.
 
 **Made with ❤️ by Junayed**
 
@@ -43,9 +44,11 @@ land — then two vines, then release timing). Both replayable from Settings.
 ## Tech
 
 Vanilla Canvas (all UI drawn in canvas) + procedural Web Audio.
-`js/art.js` — character, canopy, wood/parchment UI, sprites.
-`js/game.js` — physics, generation, scenes, shop, missions, input.
-`js/audio.js` — original tropical loop + SFX. DPR capped at 2,
+`js/assets-*.js` — embedded painterly environment/character art.
+`js/art.js` — layered scene rendering. `js/character.js` — rigged monkey.
+`js/ui-art.js` — wood/parchment UI kit. `js/engine-core.js` — physics/world core.
+`js/game.js` — scenes, shop, missions, input. `js/audio.js` — music + SFX.
+DPR capped at 1.75,
 landscape-first, portrait playable with a rotate hint.
 
 Run locally with any static server, e.g. `python3 -m http.server`.
